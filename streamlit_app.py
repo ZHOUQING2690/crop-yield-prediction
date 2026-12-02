@@ -53,7 +53,7 @@ def prepare_all():
         ("cat", cat_pipe, cat_cols)
     ])
 
-    models = {
+    model_dict = {
         "Linear Regression": LinearRegression(),
         "KNN Regressor": KNeighborsRegressor(),
         "Random Forest": RandomForestRegressor(random_state=42),
@@ -62,11 +62,13 @@ def prepare_all():
     }
     result_list = []
     pred_dict = {}
-    for name, model in models.items():
+    pipe_dict = {}
+    for name, model in model_dict.items():
         pipe = Pipeline([("preprocess", preprocessor), ("model", model)])
         pipe.fit(X_train, y_train)
         y_pred = pipe.predict(X_test)
         pred_dict[name] = y_pred
+        pipe_dict[name] = pipe
         r2 = r2_score(y_test, y_pred)
         mae = mean_absolute_error(y_test, y_pred)
         mse = mean_squared_error(y_test, y_pred)
@@ -74,33 +76,34 @@ def prepare_all():
         result_list.append([name, r2, mae, mse, rmse])
 
     res_df = pd.DataFrame(result_list, columns=["Model", "R2", "MAE", "MSE", "RMSE"])
-    best_pipe = Pipeline([("preprocess", preprocessor), ("model", LGBMRegressor(random_state=42, verbose=-1))])
-    best_pipe.fit(X_train, y_train)
 
-    # 重点：用随机森林 + 同样预处理，拿到特征重要性
-    rf_import = Pipeline([("preprocess", preprocessor), ("model", RandomForestRegressor(random_state=42))])
-    rf_import.fit(X_train, y_train)
-    # 注意：经过OneHot之后，特征名会展开，如果你想要【原始6个名字】，就换回之前4条数值版本
-    # 如果你希望图不乱，更推荐：只用4个数值特征的重要性（稳妥、不容易乱）
+    # 特征重要性（还是数值特征）
     lgb_simple = LGBMRegressor(random_state=42, verbose=-1)
     lgb_simple.fit(X_train[num_cols], y_train)
     importance = lgb_simple.feature_importances_
     feature_names = num_cols
 
-    return df, res_df, pred_dict, best_pipe, X_test, y_test, importance, feature_names
+    return df, res_df, pred_dict, pipe_dict, X_test, y_test, importance, feature_names
 
-df, res_df, pred_dict, best_pipe, X_test, y_test, importance, feature_names = prepare_all()
+df, res_df, pred_dict, pipe_dict, X_test, y_test, importance, feature_names = prepare_all()
 
 st.sidebar.header("📝 Input Parameters")
 area_list = sorted(df["Area"].unique())
 item_list = sorted(df["Item"].unique())
 
-area = st.sidebar.selectbox("Area", area_list)
-item = st.sidebar.selectbox("Item", item_list)
-year = st.sidebar.number_input("Year", min_value=1990, max_value=2030, value=2020)
-rain = st.sidebar.number_input("average_rain_fall_mm_per_year", value=1000.0)
-pesticide = st.sidebar.number_input("pesticides_tonnes", value=500.0)
-temp = st.sidebar.number_input("avg_temp", value=20.0)
+# 模型下拉选择，默认 Random Forest
+model_name = st.sidebar.selectbox(
+    "选择预测模型",
+    ["Random Forest", "Linear Regression", "KNN Regressor", "XGBoost", "LightGBM"],
+    index=0
+)
+
+area = st.sidebar.selectbox("Area", area_list, index=area_list.index("Brazil"))
+item = st.sidebar.selectbox("Item", item_list, index=item_list.index("Maize"))
+year = st.sidebar.number_input("Year", min_value=1990, max_value=2013, value=2010)
+rain = st.sidebar.number_input("average_rain_fall_mm_per_year", min_value=200.0, max_value=3500.0, value=1200.0)
+pesticide = st.sidebar.number_input("pesticides_tonnes", min_value=0.0, max_value=500000.0, value=5000.0)
+temp = st.sidebar.number_input("avg_temp", min_value=-5.0, max_value=35.0, value=24.0)
 
 input_df = pd.DataFrame({
     "Area": [area],
@@ -111,10 +114,11 @@ input_df = pd.DataFrame({
     "avg_temp": [temp]
 })
 
+selected_pipe = pipe_dict[model_name]
 if st.sidebar.button("Predict"):
     with st.spinner("Predicting..."):
-        pred = best_pipe.predict(input_df)
-    st.sidebar.success(f"✅ Predicted yield: {pred[0]:.2f} hg/ha")
+        pred = selected_pipe.predict(input_df)
+    st.sidebar.success(f"✅【{model_name}】Predicted yield: {pred[0]:.2f} hg/ha")
 
 st.subheader("📊 Model Evaluation Table")
 st.dataframe(res_df, use_container_width=True)
@@ -129,14 +133,15 @@ ax2.set_title("RMSE of each model")
 plt.tight_layout()
 st.pyplot(fig)
 
-st.subheader("📉 LightGBM: True vs Predicted")
+# 根据选中模型切换真实vs预测图
+st.subheader(f"📉 {model_name}: True vs Predicted")
 fig2, ax = plt.subplots(figsize=(6, 5))
-y_pred_lgb = pred_dict["LightGBM"]
-ax.scatter(y_test, y_pred_lgb, alpha=0.5)
+y_pred_sel = pred_dict[model_name]
+ax.scatter(y_test, y_pred_sel, alpha=0.5)
 ax.plot([y_test.min(), y_test.max()], [y_test.min(), y_test.max()], "r--")
 ax.set_xlabel("True yield")
 ax.set_ylabel("Predicted yield")
-ax.set_title("LightGBM: True vs Predicted")
+ax.set_title(f"{model_name}: True vs Predicted")
 st.pyplot(fig2)
 
 st.subheader("📊 Yield Distribution Histogram")
@@ -146,7 +151,6 @@ ax3.set_title("Crop Yield Distribution")
 ax3.set_xlabel("Yield hg/ha")
 st.pyplot(fig3)
 
-# Feature Importance（4条数值特征，稳定不报错）
 st.subheader("📊 Feature Importance (Numeric Features)")
 fig4, ax4 = plt.subplots(figsize=(10, 5))
 sorted_idx = np.argsort(importance)
